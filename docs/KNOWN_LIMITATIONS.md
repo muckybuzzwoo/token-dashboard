@@ -6,7 +6,11 @@ None of these are blockers — the dashboard still gives you useful information.
 
 The Skills route shows every skill Claude Code invoked, how many times, across how many sessions, and when. The **tokens-per-call** column is populated for every skill whose `SKILL.md` lives under `~/.claude/skills/`, `~/.claude/scheduled-tasks/`, an `installPath` listed in `~/.claude/plugins/installed_plugins.json` (the active plugin manifest — marketplace clones that were never installed are deliberately excluded), or a project-local `.claude/skills/` directory discovered from the cwds in your session history. A skill that runs only through the `Task`/`Agent` tool with a skill-shaped `subagent_type` (never as a direct `Skill` invocation) arrives without a resolvable slug on disk and its tokens-per-call stays blank.
 
-Cost attribution for orchestrator skills — any skill that dispatches subagents via `Task`/`Agent` — follows the `parent_uuid` chain from every dispatch back to the skill call that emitted it. The `total inc. subagents` column on the Skills tab reflects that. If you upgraded from an older build and the column looks low, run `python3 cli.py rescan-agent-targets` once to re-parse main-session JSONLs whose Agent rows lost their `subagent_type` target.
+Cost attribution for orchestrator skills — any skill that dispatches subagents via `Task`/`Agent` — is linked by **session + timestamp window**: each subagent thread counts toward the skill whose window (from its `Skill` call to the next `Skill` call in the same session) contains the thread's first message. The `total inc. subagents` column on the Skills tab reflects that. If you upgraded from an older build and the column looks low, run `python3 cli.py rescan-agent-targets` once to re-parse main-session JSONLs whose Agent rows lost their `subagent_type` target.
+
+## Dispatch tree: parallel subagents from before ~June 2026 collapse onto one thread
+
+The Subagents tab's **Dispatch tree** links each `Agent`/`Task` call to its subagent through the id Claude Code writes on the call's result (`toolUseResult.agentId`). Transcripts from before about June 2026 lack that field, so those calls fall back to a timing match: when one turn started several subagents at once, all of them show the first thread. If you upgraded from an older build, run `python3 cli.py rescan-agent-targets` once so already-scanned sessions get the exact link.
 
 ## The MCP page lists local and plugin-shipped servers, not claude.ai connectors
 
