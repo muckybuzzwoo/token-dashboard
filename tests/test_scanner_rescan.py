@@ -13,7 +13,9 @@ import tempfile
 import time
 import unittest
 
-from token_dashboard.db import init_db
+from token_dashboard.db import (
+    AGENT_LINK_BACKFILL_KEY, get_setting, init_db, set_setting,
+)
 from token_dashboard.scanner import scan_dir, rescan_agent_targets
 
 
@@ -205,6 +207,7 @@ class RescanAgentTargetsTests(unittest.TestCase):
 
     def test_resets_session_whose_agent_call_lacks_the_exact_link(self):
         path = self._seed_agent_call("sess-unlinked", None)
+        set_setting(self.db, AGENT_LINK_BACKFILL_KEY, "pending")
         result = rescan_agent_targets(self.db, self.proj_root)
         self.assertEqual(result["files_reset"], 1)
         with sqlite3.connect(self.db) as c:
@@ -214,8 +217,70 @@ class RescanAgentTargetsTests(unittest.TestCase):
 
     def test_skips_session_whose_agent_call_is_linked(self):
         self._seed_agent_call("sess-linked", "agent-1")
+        set_setting(self.db, AGENT_LINK_BACKFILL_KEY, "pending")
         result = rescan_agent_targets(self.db, self.proj_root)
         self.assertEqual(result["files_reset"], 0)
+
+    def test_link_backfill_runs_once(self):
+        """Transcripts from before ~June 2026 never carry the link. They must not
+        be re-read on every run: the backfill clears its pending flag."""
+        self._seed_agent_call("sess-old", None)
+        set_setting(self.db, AGENT_LINK_BACKFILL_KEY, "pending")
+        self.assertEqual(rescan_agent_targets(self.db, self.proj_root)["files_reset"], 1)
+        self.assertIsNone(get_setting(self.db, AGENT_LINK_BACKFILL_KEY))
+        self.assertEqual(rescan_agent_targets(self.db, self.proj_root)["files_reset"], 0)
+
+    def test_no_link_backfill_without_pending_flag(self):
+        """A DB that had the column from the start was scanned with the link,
+        so an unlinked call there just has no link to find."""
+        self._seed_agent_call("sess-fresh", None)
+        self.assertEqual(rescan_agent_targets(self.db, self.proj_root)["files_reset"], 0)
+
+    def test_resets_the_sessions_subagent_files_too(self):
+        """Nested dispatches live in <session>/subagents/agent-<id>.jsonl, so
+        resetting only <session>.jsonl would never link them."""
+        main = self._seed_agent_call("sess-nested", None)
+        sub = os.path.join(self.proj_root, "sess-nested", "subagents", "agent-a1.jsonl")
+        other = os.path.join(self.proj_root, "sess-other", "subagents", "agent-b2.jsonl")
+        with sqlite3.connect(self.db) as c:
+            for p in (sub, other):
+                c.execute(
+                    "INSERT INTO files (path, mtime, bytes_read, scanned_at) VALUES (?, 1, 500, 1)",
+                    (p,),
+                )
+            c.commit()
+        set_setting(self.db, AGENT_LINK_BACKFILL_KEY, "pending")
+        result = rescan_agent_targets(self.db, self.proj_root)
+        self.assertEqual(result["files_reset"], 2)
+        with sqlite3.connect(self.db) as c:
+            got = dict(c.execute("SELECT path, bytes_read FROM files"))
+        self.assertEqual(got[main], 0)
+        self.assertEqual(got[sub], 0)
+        self.assertEqual(got[other], 500)
+
+    def test_target_backfill_does_not_reset_subagent_files(self):
+        """Agent rows without a subagent_type are re-read on every run (they
+        can stay NULL for good); that must not drag their subagent files in."""
+        sid = "sess-notarget"
+        main = os.path.join(self.proj_root, f"{sid}.jsonl")
+        sub = os.path.join(self.proj_root, sid, "subagents", "agent-c3.jsonl")
+        with sqlite3.connect(self.db) as c:
+            for p in (main, sub):
+                c.execute(
+                    "INSERT INTO files (path, mtime, bytes_read, scanned_at) VALUES (?, 1, 500, 1)",
+                    (p,),
+                )
+            c.execute(
+                "INSERT INTO tool_calls (message_uuid, session_id, project_slug, tool_name, "
+                "target, timestamp) VALUES ('m1', ?, 'p', 'Agent', NULL, '2026-04-10T00:00:00Z')",
+                (sid,),
+            )
+            c.commit()
+        self.assertEqual(rescan_agent_targets(self.db, self.proj_root)["files_reset"], 1)
+        with sqlite3.connect(self.db) as c:
+            self.assertEqual(
+                c.execute("SELECT bytes_read FROM files WHERE path=?", (sub,)).fetchone()[0], 500,
+            )
 
     def test_scan_stores_agent_id_end_to_end(self):
         proj = os.path.join(self.proj_root, "C--work")

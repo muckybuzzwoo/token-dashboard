@@ -7,7 +7,9 @@ import time
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple, Union
 
-from .db import connect, rebuild_summaries, summaries_ready
+from .db import (
+    AGENT_LINK_BACKFILL_KEY, connect, get_setting, rebuild_summaries, summaries_ready,
+)
 
 
 # Slash-command user messages (typed as `/foo` in Claude Code) arrive as a
@@ -475,17 +477,24 @@ def rescan_agent_targets(
     db_path: Union[str, Path],
     projects_root: Union[str, Path],
 ) -> dict:
-    """Re-parse main-session JSONLs whose Agent/Task rows miss data that a
-    newer scanner extracts.
+    """Re-parse session JSONLs whose Agent/Task rows miss data that a newer
+    scanner extracts.
 
     Two cases:
     - ``tool_name='Agent'`` rows with ``target IS NULL``: older scanner
       builds recognised only the legacy ``Task`` tool name, leaving rows
       without a subagent_type to join on.
-    - Agent/Task calls whose ``_tool_result`` row has no ``agent_id`` yet
-      (rows scanned before ``tool_calls.agent_id`` existed). Transcripts
-      that never carried ``toolUseResult.agentId`` (before ~June 2026) stay
-      unlinked and are simply re-read again on the next run.
+    - Agent/Task calls whose ``_tool_result`` row has no ``agent_id`` yet,
+      only while the ``AGENT_LINK_BACKFILL_KEY`` setting is ``pending``
+      (set by the migration that added ``tool_calls.agent_id`` to a DB with
+      rows). The flag is cleared after a successful scan, so transcripts
+      that never carried ``toolUseResult.agentId`` (before ~June 2026) are
+      not re-read on every later run.
+
+    ``<session>.jsonl`` is reset for every selected session. For the link
+    backfill the files under ``<session>/subagents/`` are reset too: a
+    nested dispatch and its result live in the dispatching subagent's own
+    transcript.
 
     Resetting those files' ``bytes_read`` makes the next ``scan_dir``
     re-parse them end-to-end. Dedup is handled by ``INSERT OR REPLACE`` on
@@ -495,12 +504,15 @@ def rescan_agent_targets(
 
     One-shot utility: wire in at operator time, not on every scan.
     """
+    link_backfill = get_setting(db_path, AGENT_LINK_BACKFILL_KEY) == "pending"
     with connect(db_path) as conn:
-        sessions = [
-            r["session_id"] for r in conn.execute(
-                "SELECT DISTINCT session_id FROM tool_calls "
-                "WHERE tool_name='Agent' AND target IS NULL "
-                "UNION "
+        sessions = {r["session_id"] for r in conn.execute(
+            "SELECT DISTINCT session_id FROM tool_calls "
+            "WHERE tool_name='Agent' AND target IS NULL"
+        )}
+        link_sessions: set = set()
+        if link_backfill:
+            link_sessions = {r["session_id"] for r in conn.execute(
                 "SELECT DISTINCT tc.session_id FROM tool_calls tc "
                 " WHERE tc.tool_name IN ('Agent','Task') "
                 "   AND tc.tool_use_id IS NOT NULL "
@@ -509,23 +521,30 @@ def rescan_agent_targets(
                 "      WHERE r.tool_use_id = tc.tool_use_id "
                 "        AND r.tool_name = '_tool_result' "
                 "        AND r.agent_id IS NOT NULL)"
-            )
-        ]
-        if not sessions:
-            return {"files_reset": 0, "messages": 0, "tools": 0, "files": 0}
+            )}
         paths: set[str] = set()
-        wanted = {f"{sid}.jsonl" for sid in sessions}
-        for row in conn.execute("SELECT path FROM files"):
-            # Match on the file's basename, not a "/"-anchored LIKE: files.path is
-            # the OS-native string, so on Windows it carries "\" separators and a
-            # "%/{sid}.jsonl" pattern would never match.
-            name = row["path"].replace("\\", "/").rsplit("/", 1)[-1]
-            if name in wanted:
-                paths.add(row["path"])
-        for p in paths:
-            conn.execute("UPDATE files SET bytes_read = 0 WHERE path = ?", (p,))
-        conn.commit()
-    result = scan_dir(projects_root, db_path)
+        if sessions or link_sessions:
+            wanted = {f"{sid}.jsonl" for sid in sessions | link_sessions}
+            for row in conn.execute("SELECT path FROM files"):
+                # Match on path parts, not a "/"-anchored LIKE: files.path is
+                # the OS-native string, so on Windows it carries "\" separators
+                # and a "%/{sid}.jsonl" pattern would never match.
+                parts = row["path"].replace("\\", "/").split("/")
+                if parts[-1] in wanted or (
+                    len(parts) >= 3 and parts[-2] == "subagents"
+                    and parts[-3] in link_sessions
+                ):
+                    paths.add(row["path"])
+            for p in paths:
+                conn.execute("UPDATE files SET bytes_read = 0 WHERE path = ?", (p,))
+            conn.commit()
+    result = {"messages": 0, "tools": 0, "files": 0}
+    if paths:
+        result = scan_dir(projects_root, db_path)
+    if link_backfill:
+        with connect(db_path) as conn:
+            conn.execute("DELETE FROM settings WHERE k = ?", (AGENT_LINK_BACKFILL_KEY,))
+            conn.commit()
     return {"files_reset": len(paths), **result}
 
 

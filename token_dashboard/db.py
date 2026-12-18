@@ -157,6 +157,11 @@ CREATE INDEX IF NOT EXISTS idx_summary_sessions_project ON summary_sessions(proj
 """
 
 
+# settings key: 'pending' while rows scanned before tool_calls.agent_id existed
+# still await the one-time link backfill in scanner.rescan_agent_targets.
+AGENT_LINK_BACKFILL_KEY = "agent_link_backfill"
+
+
 def default_db_path() -> Path:
     return Path.home() / ".claude" / "token-dashboard.db"
 
@@ -282,8 +287,10 @@ def _migrate_add_tool_call_agent_id(conn) -> None:
     Unlike the migrations above this one does NOT clear any table: Claude
     Code deletes old transcripts from disk, so a clear-and-rescan would
     lose their history for good. Existing rows keep ``agent_id = NULL``
-    (``dispatch_tree`` falls back to the time match);
-    ``cli.py rescan-agent-targets`` backfills the sessions still on disk.
+    (``dispatch_tree`` falls back to the time match). When there are such
+    rows, the ``AGENT_LINK_BACKFILL_KEY`` setting is set to ``pending`` so
+    ``cli.py rescan-agent-targets`` backfills the sessions still on disk,
+    once.
     """
     has_table = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tool_calls'"
@@ -294,6 +301,13 @@ def _migrate_add_tool_call_agent_id(conn) -> None:
     if "agent_id" in cols:
         return
     conn.execute("ALTER TABLE tool_calls ADD COLUMN agent_id TEXT")
+    if conn.execute("SELECT 1 FROM tool_calls LIMIT 1").fetchone():
+        # Runs before SCHEMA, so an old DB may not have the settings table yet.
+        conn.execute("CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT)")
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (k, v) VALUES (?, 'pending')",
+            (AGENT_LINK_BACKFILL_KEY,),
+        )
     conn.commit()
 
 

@@ -10,7 +10,8 @@ import tempfile
 import unittest
 
 from token_dashboard.db import (
-    SCHEMA, init_db, _migrate_add_tool_use_id, _migrate_add_tool_call_agent_id,
+    AGENT_LINK_BACKFILL_KEY, SCHEMA, get_setting, init_db,
+    _migrate_add_tool_use_id, _migrate_add_tool_call_agent_id,
 )
 
 
@@ -149,6 +150,14 @@ class ToolCallAgentIdMigrationTests(unittest.TestCase):
                     c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 1,
                     f"{table} must keep its rows",
                 )
+            flag = c.execute(
+                "SELECT v FROM settings WHERE k=?", (AGENT_LINK_BACKFILL_KEY,)
+            ).fetchone()
+        self.assertEqual(flag, ("pending",), "existing rows need the one-time link backfill")
+
+    def test_fresh_db_needs_no_link_backfill(self):
+        init_db(self.db)
+        self.assertIsNone(get_setting(self.db, AGENT_LINK_BACKFILL_KEY))
 
     def test_init_db_on_old_db_keeps_rows(self):
         # Full current schema minus tool_calls.agent_id, so no other migration
