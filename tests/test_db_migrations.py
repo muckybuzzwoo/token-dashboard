@@ -9,7 +9,9 @@ import sqlite3
 import tempfile
 import unittest
 
-from token_dashboard.db import init_db, _migrate_add_tool_use_id
+from token_dashboard.db import (
+    SCHEMA, init_db, _migrate_add_tool_use_id, _migrate_add_tool_call_agent_id,
+)
 
 
 class ToolUseIdMigrationTests(unittest.TestCase):
@@ -96,6 +98,83 @@ class ToolUseIdMigrationTests(unittest.TestCase):
         with sqlite3.connect(self.db) as c:
             cols = {row[1] for row in c.execute("PRAGMA table_info(tool_calls)")}
         self.assertIn("tool_use_id", cols)
+
+
+class ToolCallAgentIdMigrationTests(unittest.TestCase):
+    """tool_calls.agent_id is added WITHOUT clearing any table: transcripts that
+    Claude Code has since deleted from disk survive only in the DB, so a
+    clear-and-rescan migration would lose that history for good."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.db = os.path.join(self.tmp, "old.db")
+
+    def _create_pre_migration_db(self):
+        with sqlite3.connect(self.db) as c:
+            c.execute("""
+              CREATE TABLE messages (uuid TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+                project_slug TEXT NOT NULL, type TEXT NOT NULL, timestamp TEXT NOT NULL)
+            """)
+            c.execute("""
+              CREATE TABLE tool_calls (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                message_uuid TEXT NOT NULL, session_id TEXT NOT NULL,
+                project_slug TEXT NOT NULL, tool_name TEXT NOT NULL, target TEXT,
+                result_tokens INTEGER, is_error INTEGER NOT NULL DEFAULT 0,
+                timestamp TEXT NOT NULL, tool_use_id TEXT
+              )
+            """)
+            c.execute("""
+              CREATE TABLE files (path TEXT PRIMARY KEY, mtime REAL NOT NULL,
+                bytes_read INTEGER NOT NULL, scanned_at REAL NOT NULL)
+            """)
+            c.execute(
+                "INSERT INTO messages VALUES ('u1','s1','p','assistant','2026-04-15T00:00:00Z')"
+            )
+            c.execute(
+                "INSERT INTO tool_calls (message_uuid, session_id, project_slug, tool_name, "
+                "timestamp, tool_use_id) VALUES ('u1','s1','p','Agent','2026-04-15T00:00:00Z','tu1')"
+            )
+            c.execute("INSERT INTO files VALUES ('a.jsonl', 1.0, 100, 1.0)")
+            c.commit()
+
+    def test_migration_adds_column_and_keeps_rows(self):
+        self._create_pre_migration_db()
+        with sqlite3.connect(self.db) as c:
+            _migrate_add_tool_call_agent_id(c)
+            cols = {row[1] for row in c.execute("PRAGMA table_info(tool_calls)")}
+            self.assertIn("agent_id", cols)
+            for table in ("messages", "tool_calls", "files"):
+                self.assertEqual(
+                    c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 1,
+                    f"{table} must keep its rows",
+                )
+
+    def test_init_db_on_old_db_keeps_rows(self):
+        # Full current schema minus tool_calls.agent_id, so no other migration
+        # fires and only the new one is exercised through init_db.
+        old_schema = SCHEMA.replace("tool_use_id   TEXT,\n  agent_id      TEXT", "tool_use_id   TEXT")
+        self.assertNotEqual(old_schema, SCHEMA, "schema text changed; update this test")
+        with sqlite3.connect(self.db) as c:
+            c.executescript(old_schema)
+            c.execute(
+                "INSERT INTO tool_calls (message_uuid, session_id, project_slug, tool_name, "
+                "timestamp, tool_use_id) VALUES ('u1','s1','p','Agent','2026-04-15T00:00:00Z','tu1')"
+            )
+            c.commit()
+        init_db(self.db)
+        with sqlite3.connect(self.db) as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM tool_calls").fetchone()[0], 1)
+            cols = {row[1] for row in c.execute("PRAGMA table_info(tool_calls)")}
+        self.assertIn("agent_id", cols)
+
+    def test_migration_is_idempotent(self):
+        init_db(self.db)
+        with sqlite3.connect(self.db) as c:
+            _migrate_add_tool_call_agent_id(c)
+            _migrate_add_tool_call_agent_id(c)
+            cols = [row[1] for row in c.execute("PRAGMA table_info(tool_calls)")]
+        self.assertEqual(cols.count("agent_id"), 1)
 
 
 if __name__ == "__main__":

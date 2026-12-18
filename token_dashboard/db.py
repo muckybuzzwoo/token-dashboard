@@ -66,7 +66,8 @@ CREATE TABLE IF NOT EXISTS tool_calls (
   result_tokens INTEGER,
   is_error      INTEGER NOT NULL DEFAULT 0,
   timestamp     TEXT    NOT NULL,
-  tool_use_id   TEXT
+  tool_use_id   TEXT,
+  agent_id      TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tools_session ON tool_calls(session_id);
 CREATE INDEX IF NOT EXISTS idx_tools_name    ON tool_calls(tool_name);
@@ -172,6 +173,7 @@ def init_db(path: Union[str, Path]) -> None:
         _migrate_add_message_id(c)
         _migrate_add_attribution_skill(c)
         _migrate_add_tool_use_id(c)
+        _migrate_add_tool_call_agent_id(c)
         c.executescript(SCHEMA)
 
 
@@ -266,6 +268,32 @@ def _migrate_add_tool_use_id(conn) -> None:
     ).fetchone()
     if has_summary_meta:
         conn.execute("DELETE FROM summary_meta")
+    conn.commit()
+
+
+def _migrate_add_tool_call_agent_id(conn) -> None:
+    """Add tool_calls.agent_id: the subagent an Agent/Task call spawned.
+
+    Filled on ``_tool_result`` rows from the record's top-level
+    ``toolUseResult.agentId``. ``dispatch_tree`` joins on it through
+    ``tool_use_id`` — the exact dispatch → subagent link, where the time
+    match collapses parallel dispatches onto one thread.
+
+    Unlike the migrations above this one does NOT clear any table: Claude
+    Code deletes old transcripts from disk, so a clear-and-rescan would
+    lose their history for good. Existing rows keep ``agent_id = NULL``
+    (``dispatch_tree`` falls back to the time match);
+    ``cli.py rescan-agent-targets`` backfills the sessions still on disk.
+    """
+    has_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tool_calls'"
+    ).fetchone()
+    if not has_table:
+        return
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(tool_calls)")}
+    if "agent_id" in cols:
+        return
+    conn.execute("ALTER TABLE tool_calls ADD COLUMN agent_id TEXT")
     conn.commit()
 
 
@@ -1151,17 +1179,18 @@ _AGENT_KIND_SQL = """
 def dispatch_tree(db_path, limit: int = 100, since=None, until=None) -> list:
     """Reconstruct dispatcher-prompt -> subagent thread relationships.
 
-    Approach: the first sidechain message of a subagent thread has
-    parent_uuid=NULL (the thread starts fresh), so we can't walk the message
-    tree to find the dispatcher. Instead we join on Agent tool_call timing —
-    every Agent tool call in main thread spawns a sidechain thread in the
-    same session within milliseconds. Matching by (session_id, timestamp
-    >= tc.timestamp, first one) recovers the link with >95% accuracy.
+    Exact link first: the Agent/Task call's ``_tool_result`` row carries the
+    spawned subagent's ``agent_id`` (from ``toolUseResult.agentId``), joined
+    through ``tool_use_id``. Claude Code writes it on transcripts from about
+    June 2026 on.
 
-    Edge case: when a single main turn dispatches several Agent tools in
-    parallel, the matching collapses them onto the first subagent thread;
-    those rows show up as one dispatcher row even though multiple subagents
-    were spawned.
+    Fallback for older rows without it: the first sidechain message of a
+    subagent thread has parent_uuid=NULL, so the message tree can't be
+    walked. Instead take the first sidechain thread in the same session
+    that starts at or after the call. This is right for single dispatches,
+    but when one turn dispatches several Agent tools in parallel every
+    thread starts after the last call, so the fallback collapses them all
+    onto the first thread.
     """
     rng, args = _range_clause(since, until, col="tc.timestamp")
     sql = f"""
@@ -1172,13 +1201,21 @@ def dispatch_tree(db_path, limit: int = 100, since=None, until=None) -> list:
                tc.target       AS subagent_type,
                m.model         AS dispatcher_model,
                m.project_slug  AS project_slug,
-               (SELECT s.agent_id FROM messages s
-                 WHERE s.session_id = tc.session_id
-                   AND s.is_sidechain = 1
-                   AND s.timestamp >= tc.timestamp
-                   AND s.agent_id IS NOT NULL
-                   AND s.agent_id NOT LIKE 'acompact-%'
-                 ORDER BY s.timestamp ASC LIMIT 1) AS agent_id
+               COALESCE(
+                 (SELECT r.agent_id FROM tool_calls r
+                   WHERE tc.tool_use_id IS NOT NULL
+                     AND r.tool_use_id = tc.tool_use_id
+                     AND r.tool_name = '_tool_result'
+                     AND r.agent_id IS NOT NULL
+                   LIMIT 1),
+                 (SELECT s.agent_id FROM messages s
+                   WHERE s.session_id = tc.session_id
+                     AND s.is_sidechain = 1
+                     AND s.timestamp >= tc.timestamp
+                     AND s.agent_id IS NOT NULL
+                     AND s.agent_id NOT LIKE 'acompact-%'
+                   ORDER BY s.timestamp ASC LIMIT 1)
+               ) AS agent_id
           FROM tool_calls tc
           JOIN messages m ON m.uuid = tc.message_uuid
          WHERE tc.tool_name IN ('Agent','Task')

@@ -330,5 +330,65 @@ class DispatchTreeTests(unittest.TestCase):
             self.assertFalse(r["agent_id"].startswith("acompact-"))
 
 
+class DispatchTreeParallelTests(unittest.TestCase):
+    """Several Agent calls in one turn: all threads start after the last call,
+    so the time match alone collapses every call onto the first thread. The
+    _tool_result row's agent_id is the exact link and must win."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.db = os.path.join(self.tmp, "par.db")
+        init_db(self.db)
+        with connect(self.db) as c:
+            _add_msg(c, "main1", "s1", "p", "/x", "2026-12-09T18:40:30Z",
+                     model="claude-opus-5-5")
+            for i, ts in enumerate(("2026-12-09T18:40:30Z", "2026-12-09T18:40:40Z",
+                                    "2026-12-09T18:40:48Z"), start=1):
+                c.execute(
+                    "INSERT INTO tool_calls (message_uuid, session_id, project_slug, "
+                    "tool_name, target, timestamp, is_error, tool_use_id) "
+                    "VALUES ('main1','s1','p','Agent','worker',?,0,?)",
+                    (ts, f"tu{i}"),
+                )
+            # All three threads start together, after the last call.
+            for i, ts in enumerate(("2026-12-09T18:40:56.10Z", "2026-12-09T18:40:56.20Z",
+                                    "2026-12-09T18:40:56.30Z"), start=1):
+                c.execute(
+                    "INSERT INTO messages (uuid, session_id, project_slug, type, "
+                    "is_sidechain, agent_id, timestamp, model, input_tokens, output_tokens) "
+                    "VALUES (?,'s1','p','assistant',1,?,?,'claude-haiku-5-5',?,0)",
+                    (f"sub{i}", f"agent-{i}", ts, 10 * i),
+                )
+            c.commit()
+
+    def _add_results(self, links):
+        with connect(self.db) as c:
+            for tu, aid in links.items():
+                c.execute(
+                    "INSERT INTO tool_calls (message_uuid, session_id, project_slug, "
+                    "tool_name, target, timestamp, is_error, tool_use_id, agent_id) "
+                    "VALUES ('res','s1','p','_tool_result',?,'2026-12-09T18:40:56.50Z',0,?,?)",
+                    (tu, tu, aid),
+                )
+            c.commit()
+
+    def test_exact_link_gives_each_call_its_own_thread(self):
+        self._add_results({"tu1": "agent-1", "tu2": "agent-2", "tu3": "agent-3"})
+        rows = dispatch_tree(self.db)
+        self.assertEqual(sorted(r["agent_id"] for r in rows),
+                         ["agent-1", "agent-2", "agent-3"])
+
+    def test_time_match_fallback_when_no_link(self):
+        rows = dispatch_tree(self.db)
+        # Without the link every call lands on the first thread (known limit).
+        self.assertEqual([r["agent_id"] for r in rows], ["agent-1"] * 3)
+
+    def test_mixed_link_and_fallback(self):
+        self._add_results({"tu2": "agent-2"})
+        rows = dispatch_tree(self.db)
+        self.assertEqual(sorted(r["agent_id"] for r in rows),
+                         ["agent-1", "agent-1", "agent-2"])
+
+
 if __name__ == "__main__":
     unittest.main()

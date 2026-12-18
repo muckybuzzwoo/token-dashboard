@@ -180,6 +180,67 @@ class RescanAgentTargetsTests(unittest.TestCase):
                 0,
             )
 
+    def _seed_agent_call(self, sid, linked_agent_id):
+        path = os.path.join(self.proj_root, f"{sid}.jsonl")
+        with sqlite3.connect(self.db) as c:
+            c.execute(
+                "INSERT INTO files (path, mtime, bytes_read, scanned_at) VALUES (?, 1, 500, 1)",
+                (path,),
+            )
+            c.execute(
+                "INSERT INTO tool_calls (message_uuid, session_id, project_slug, tool_name, "
+                "target, timestamp, tool_use_id) "
+                "VALUES ('m1', ?, 'p', 'Agent', 'worker', '2026-12-09T00:00:00Z', 'tu-' || ?)",
+                (sid, sid),
+            )
+            c.execute(
+                "INSERT INTO tool_calls (message_uuid, session_id, project_slug, tool_name, "
+                "target, timestamp, tool_use_id, agent_id) "
+                "VALUES ('r1', ?, 'p', '_tool_result', 'tu-' || ?, '2026-12-09T00:00:01Z', "
+                "'tu-' || ?, ?)",
+                (sid, sid, sid, linked_agent_id),
+            )
+            c.commit()
+        return path
+
+    def test_resets_session_whose_agent_call_lacks_the_exact_link(self):
+        path = self._seed_agent_call("sess-unlinked", None)
+        result = rescan_agent_targets(self.db, self.proj_root)
+        self.assertEqual(result["files_reset"], 1)
+        with sqlite3.connect(self.db) as c:
+            self.assertEqual(
+                c.execute("SELECT bytes_read FROM files WHERE path=?", (path,)).fetchone()[0], 0,
+            )
+
+    def test_skips_session_whose_agent_call_is_linked(self):
+        self._seed_agent_call("sess-linked", "agent-1")
+        result = rescan_agent_targets(self.db, self.proj_root)
+        self.assertEqual(result["files_reset"], 0)
+
+    def test_scan_stores_agent_id_end_to_end(self):
+        proj = os.path.join(self.proj_root, "C--work")
+        os.makedirs(proj)
+        _write_jsonl(os.path.join(proj, "s9.jsonl"), [
+            {"type": "assistant", "uuid": "a1", "sessionId": "s9",
+             "timestamp": "2026-12-09T00:00:00Z", "isSidechain": False,
+             "message": {"id": "m1", "model": "claude-opus-5-5",
+                         "usage": {"input_tokens": 1, "output_tokens": 1},
+                         "content": [{"type": "tool_use", "id": "tu9", "name": "Agent",
+                                      "input": {"subagent_type": "worker"}}]}},
+            {"type": "user", "uuid": "u9", "sessionId": "s9",
+             "timestamp": "2026-12-09T00:00:01Z", "isSidechain": False,
+             "toolUseResult": {"agentId": "agent-9"},
+             "message": {"role": "user", "content": [
+                 {"type": "tool_result", "tool_use_id": "tu9", "content": "done"}]}},
+        ])
+        scan_dir(self.proj_root, self.db)
+        with sqlite3.connect(self.db) as c:
+            row = c.execute(
+                "SELECT agent_id FROM tool_calls WHERE tool_name='_tool_result' "
+                "AND tool_use_id='tu9'"
+            ).fetchone()
+        self.assertEqual(row[0], "agent-9")
+
 
 if __name__ == "__main__":
     unittest.main()

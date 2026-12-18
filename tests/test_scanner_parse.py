@@ -75,6 +75,55 @@ class ToolExtractionTests(unittest.TestCase):
         self.assertEqual(tools[0]["tool_use_id"], "toolu_xyz")
         self.assertEqual(tools[0]["target"], "toolu_xyz")
 
+    def test_agent_tool_result_carries_spawned_agent_id(self):
+        """Claude Code puts the spawned subagent's id on the Agent call's result
+        record (top-level ``toolUseResult.agentId``). The _tool_result row must
+        keep it: it is the exact dispatch → subagent link."""
+        rec = {
+            "type": "user", "uuid": "u3", "sessionId": "s",
+            "timestamp": "t", "isSidechain": False,
+            "toolUseResult": {"agentId": "a10b5c9aaaa86e9dd", "status": "async_launched"},
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_agent1", "content": "launched"}
+            ]},
+        }
+        _, tools = parse_record(rec, project_slug="p")
+        self.assertEqual(tools[0]["tool_name"], "_tool_result")
+        self.assertEqual(tools[0]["agent_id"], "a10b5c9aaaa86e9dd")
+
+    def test_agent_id_is_none_without_tool_use_result(self):
+        rec = {
+            "type": "user", "uuid": "u4", "sessionId": "s",
+            "timestamp": "t", "isSidechain": False,
+            "toolUseResult": "plain string result",
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_bash", "content": "ok"}
+            ]},
+        }
+        _, tools = parse_record(rec, project_slug="p")
+        self.assertIsNone(tools[0]["agent_id"])
+
+    def test_tool_use_and_slash_rows_have_agent_id_key(self):
+        """INSERT_TOOL binds :agent_id by name, so every row needs the key."""
+        rec = {
+            "type": "assistant", "uuid": "u", "sessionId": "s", "timestamp": "t",
+            "message": {
+                "model": "claude-opus-4-7",
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+                "content": [{"type": "tool_use", "id": "t1", "name": "Agent",
+                             "input": {"subagent_type": "x"}}],
+            },
+        }
+        _, tools = parse_record(rec, project_slug="p")
+        self.assertIn("agent_id", tools[0])
+        self.assertIsNone(tools[0]["agent_id"])
+        slash = {
+            "type": "user", "uuid": "u-cmd", "sessionId": "s1", "timestamp": "t",
+            "message": {"role": "user", "content": "<command-name>/demo</command-name>"},
+        }
+        _, tools = parse_record(slash, project_slug="p")
+        self.assertIn("agent_id", tools[0])
+
     def test_agent_and_task_both_populate_target(self):
         """Claude Code renamed Task → Agent; both must resolve subagent_type as target."""
         rec = {

@@ -35,8 +35,8 @@ INSERT OR REPLACE INTO messages (
 """
 
 INSERT_TOOL = """
-INSERT INTO tool_calls (message_uuid, session_id, project_slug, tool_name, target, result_tokens, is_error, timestamp, tool_use_id)
-VALUES (:message_uuid, :session_id, :project_slug, :tool_name, :target, :result_tokens, :is_error, :timestamp, :tool_use_id)
+INSERT INTO tool_calls (message_uuid, session_id, project_slug, tool_name, target, result_tokens, is_error, timestamp, tool_use_id, agent_id)
+VALUES (:message_uuid, :session_id, :project_slug, :tool_name, :target, :result_tokens, :is_error, :timestamp, :tool_use_id, :agent_id)
 """
 
 
@@ -106,6 +106,7 @@ def _extract_tools(rec: dict) -> List[dict]:
             "is_error":      0,
             "timestamp":     rec.get("timestamp"),
             "tool_use_id":   block.get("id"),
+            "agent_id":      None,
         })
     return out
 
@@ -142,6 +143,7 @@ def _extract_slash_commands(rec: dict) -> List[dict]:
         "is_error":      0,
         "timestamp":     rec.get("timestamp"),
         "tool_use_id":   None,
+        "agent_id":      None,
     }]
 
 
@@ -150,6 +152,12 @@ def _extract_results(rec: dict) -> List[dict]:
     content = (rec.get("message") or {}).get("content")
     if not isinstance(content, list):
         return out
+    # An Agent/Task result record names the subagent it spawned. That id is
+    # the exact dispatch → thread link dispatch_tree prefers over timing.
+    tur = rec.get("toolUseResult")
+    spawned = tur.get("agentId") if isinstance(tur, dict) else None
+    if not isinstance(spawned, str):
+        spawned = None
     for block in content:
         if not isinstance(block, dict) or block.get("type") != "tool_result":
             continue
@@ -167,6 +175,7 @@ def _extract_results(rec: dict) -> List[dict]:
             "is_error":      1 if block.get("is_error") else 0,
             "timestamp":     rec.get("timestamp"),
             "tool_use_id":   block.get("tool_use_id"),
+            "agent_id":      spawned,
         })
     return out
 
@@ -466,15 +475,23 @@ def rescan_agent_targets(
     db_path: Union[str, Path],
     projects_root: Union[str, Path],
 ) -> dict:
-    """Re-parse main-session JSONLs that hold ``tool_name='Agent'`` rows with
-    ``target IS NULL``.
+    """Re-parse main-session JSONLs whose Agent/Task rows miss data that a
+    newer scanner extracts.
 
-    Older scanner builds recognised only the legacy ``Task`` tool name;
-    Claude Code renamed it to ``Agent``, leaving historical rows without a
-    subagent_type to join on. Resetting those files' ``bytes_read`` makes
-    the next ``scan_dir`` re-parse them end-to-end. Dedup is handled by
-    ``INSERT OR REPLACE`` on messages + ``DELETE FROM tool_calls`` per
-    uuid, so repeated runs are safe.
+    Two cases:
+    - ``tool_name='Agent'`` rows with ``target IS NULL``: older scanner
+      builds recognised only the legacy ``Task`` tool name, leaving rows
+      without a subagent_type to join on.
+    - Agent/Task calls whose ``_tool_result`` row has no ``agent_id`` yet
+      (rows scanned before ``tool_calls.agent_id`` existed). Transcripts
+      that never carried ``toolUseResult.agentId`` (before ~June 2026) stay
+      unlinked and are simply re-read again on the next run.
+
+    Resetting those files' ``bytes_read`` makes the next ``scan_dir``
+    re-parse them end-to-end. Dedup is handled by ``INSERT OR REPLACE`` on
+    messages + ``DELETE FROM tool_calls`` per uuid, so repeated runs are
+    safe. Files no longer on disk are skipped by ``scan_dir``; their rows
+    stay as they are.
 
     One-shot utility: wire in at operator time, not on every scan.
     """
@@ -482,7 +499,16 @@ def rescan_agent_targets(
         sessions = [
             r["session_id"] for r in conn.execute(
                 "SELECT DISTINCT session_id FROM tool_calls "
-                "WHERE tool_name='Agent' AND target IS NULL"
+                "WHERE tool_name='Agent' AND target IS NULL "
+                "UNION "
+                "SELECT DISTINCT tc.session_id FROM tool_calls tc "
+                " WHERE tc.tool_name IN ('Agent','Task') "
+                "   AND tc.tool_use_id IS NOT NULL "
+                "   AND NOT EXISTS ("
+                "     SELECT 1 FROM tool_calls r "
+                "      WHERE r.tool_use_id = tc.tool_use_id "
+                "        AND r.tool_name = '_tool_result' "
+                "        AND r.agent_id IS NOT NULL)"
             )
         ]
         if not sessions:
@@ -640,6 +666,7 @@ def rescan_slash_commands(db_path: Union[str, Path]) -> dict:
                 "is_error":      0,
                 "timestamp":     row["timestamp"],
                 "tool_use_id":   None,
+                "agent_id":      None,
             })
             synthesized += 1
         conn.commit()
