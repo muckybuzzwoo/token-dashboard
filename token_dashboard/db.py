@@ -154,12 +154,33 @@ CREATE TABLE IF NOT EXISTS summary_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_summary_sessions_ended ON summary_sessions(ended);
 CREATE INDEX IF NOT EXISTS idx_summary_sessions_project ON summary_sessions(project_slug);
+
+-- One row per (record uuid, main-session transcript that holds it). A fork
+-- copies records with the same uuid into a second transcript; this table keeps
+-- both copies so fork_ownership.reconcile can pick the owning session.
+CREATE TABLE IF NOT EXISTS message_sources (
+  uuid            TEXT    NOT NULL,
+  file_session    TEXT    NOT NULL,  -- transcript file stem
+  record_session  TEXT    NOT NULL,  -- the record's sessionId
+  request_session TEXT,              -- requestSessionId when it differs from sessionId
+  byte_offset     INTEGER NOT NULL,
+  live_before     INTEGER NOT NULL,  -- uuid-less lines before this record in the file
+  prompt_id       TEXT,
+  cwd             TEXT,
+  project_slug    TEXT    NOT NULL,
+  PRIMARY KEY (uuid, file_session)
+);
+CREATE INDEX IF NOT EXISTS idx_sources_file ON message_sources(file_session);
 """
 
 
 # settings key: 'pending' while rows scanned before tool_calls.agent_id existed
-# still await the one-time link backfill in scanner.rescan_agent_targets.
+# still await the one-time link backfill (run by the next scanner.scan_dir).
 AGENT_LINK_BACKFILL_KEY = "agent_link_backfill"
+
+# settings key: 'pending' while rows scanned before message_sources existed
+# still await the one-time fork-ownership backfill (run by the next scan_dir).
+FORK_OWNERSHIP_BACKFILL_KEY = "fork_ownership_backfill"
 
 
 def default_db_path() -> Path:
@@ -179,6 +200,7 @@ def init_db(path: Union[str, Path]) -> None:
         _migrate_add_attribution_skill(c)
         _migrate_add_tool_use_id(c)
         _migrate_add_tool_call_agent_id(c)
+        _migrate_add_message_sources(c)
         c.executescript(SCHEMA)
 
 
@@ -289,8 +311,7 @@ def _migrate_add_tool_call_agent_id(conn) -> None:
     lose their history for good. Existing rows keep ``agent_id = NULL``
     (``dispatch_tree`` falls back to the time match). When there are such
     rows, the ``AGENT_LINK_BACKFILL_KEY`` setting is set to ``pending`` so
-    ``cli.py rescan-agent-targets`` backfills the sessions still on disk,
-    once.
+    the next ``scan_dir`` backfills the sessions still on disk, once.
     """
     has_table = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tool_calls'"
@@ -309,6 +330,33 @@ def _migrate_add_tool_call_agent_id(conn) -> None:
             (AGENT_LINK_BACKFILL_KEY,),
         )
     conn.commit()
+
+
+def _migrate_add_message_sources(conn) -> None:
+    """Flag a DB that predates ``message_sources`` for the fork backfill.
+
+    The table itself is created by SCHEMA. Like the agent-id migration this
+    clears nothing: 703 transcripts in the maintainer's DB exist only there.
+    A DB that already has messages gets ``FORK_OWNERSHIP_BACKFILL_KEY =
+    pending``, so the next ``scan_dir`` re-reads the main-session transcripts
+    still on disk once and reassigns forked history. A fresh DB fills the
+    table during its first scan and needs no flag.
+    """
+    has_sources = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='message_sources'"
+    ).fetchone()
+    has_messages = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'"
+    ).fetchone()
+    if has_sources or not has_messages:
+        return
+    if conn.execute("SELECT 1 FROM messages LIMIT 1").fetchone():
+        conn.execute("CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT)")
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (k, v) VALUES (?, 'pending')",
+            (FORK_OWNERSHIP_BACKFILL_KEY,),
+        )
+        conn.commit()
 
 
 @contextmanager

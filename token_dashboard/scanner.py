@@ -7,8 +7,10 @@ import time
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple, Union
 
+from . import fork_ownership
 from .db import (
-    AGENT_LINK_BACKFILL_KEY, connect, get_setting, rebuild_summaries, summaries_ready,
+    AGENT_LINK_BACKFILL_KEY, FORK_OWNERSHIP_BACKFILL_KEY, connect, get_setting,
+    rebuild_summaries, summaries_ready,
 )
 
 
@@ -326,11 +328,18 @@ def _parse_file(path: Path, project_slug: str, start_byte: int = 0) -> dict:
     """
     messages: List[dict] = []
     tools: List[dict] = []
+    # One entry per stored record, for message_sources: where it sits in the
+    # file and how many uuid-less lines (api-request, queue-operation, ...)
+    # came before it in this read. fork_ownership uses the line counts to
+    # tell an original (live lines between records) from a fork's copy.
+    sources: List[dict] = []
+    live = 0
     end_offset = start_byte
     with open(path, "rb") as fb:
         if start_byte:
             fb.seek(start_byte)
         while True:
+            line_start = fb.tell()
             raw = fb.readline()
             if not raw:
                 break  # EOF
@@ -353,7 +362,11 @@ def _parse_file(path: Path, project_slug: str, start_byte: int = 0) -> dict:
             except json.JSONDecodeError:
                 end_offset = line_end
                 continue
-            if not isinstance(rec, dict) or "uuid" not in rec or "type" not in rec:
+            if not isinstance(rec, dict):
+                end_offset = line_end
+                continue
+            if "uuid" not in rec or "type" not in rec:
+                live += 1
                 end_offset = line_end
                 continue
             msg, tlist = parse_record(rec, project_slug)
@@ -363,7 +376,24 @@ def _parse_file(path: Path, project_slug: str, start_byte: int = 0) -> dict:
             messages.append(msg)
             tools.extend(tlist)
             end_offset = line_end
-    return {"messages": messages, "tools": tools, "end_offset": end_offset}
+            if not msg["uuid"]:
+                live += 1
+                continue
+            request_sid = rec.get("requestSessionId")
+            sources.append({
+                "uuid":            msg["uuid"],
+                "record_session":  msg["session_id"],
+                "request_session": (request_sid if isinstance(request_sid, str)
+                                    and request_sid != msg["session_id"] else None),
+                "byte_offset":     line_start,
+                "live_before":     live,
+                "prompt_id":       msg["prompt_id"],
+                "cwd":             msg["cwd"],
+                "project_slug":    project_slug,
+            })
+            end_offset = line_end
+    return {"messages": messages, "tools": tools, "sources": sources,
+            "end_offset": end_offset}
 
 
 def _dedupe_inflight_snapshots(
@@ -405,7 +435,37 @@ def _dedupe_inflight_snapshots(
     return deduped, keepers, uuid_to_keeper
 
 
-def scan_file(path: Path, project_slug: str, conn, start_byte: int = 0) -> dict:
+INSERT_SOURCE = """
+INSERT OR REPLACE INTO message_sources (
+  uuid, file_session, record_session, request_session, byte_offset, live_before,
+  prompt_id, cwd, project_slug
+) VALUES (
+  :uuid, :file_session, :record_session, :request_session, :byte_offset, :live_before,
+  :prompt_id, :cwd, :project_slug
+)
+"""
+
+
+def _write_sources(conn, sources: List[dict], file_session: str, start_byte: int) -> None:
+    """Record where each copy of a uuid lives, for fork_ownership.reconcile."""
+    base = 0
+    if start_byte:
+        # Continue the file's running count. Uuid-less lines after the last
+        # stored record of the previous read are lost; harmless, because a
+        # fork's copied block is written in one go.
+        row = conn.execute(
+            "SELECT MAX(live_before) FROM message_sources WHERE file_session = ?",
+            (file_session,),
+        ).fetchone()
+        base = row[0] or 0
+    for s in sources:
+        s["file_session"] = file_session
+        s["live_before"] += base
+    conn.executemany(INSERT_SOURCE, sources)
+
+
+def scan_file(path: Path, project_slug: str, conn, start_byte: int = 0,
+              file_session: Optional[str] = None) -> dict:
     """Ingest new lines from a JSONL file starting at ``start_byte``.
 
     Returns message/tool counts plus ``end_offset`` — the byte offset just
@@ -423,6 +483,10 @@ def scan_file(path: Path, project_slug: str, conn, start_byte: int = 0) -> dict:
     then drop duplicate tool_use rows. Token totals match billing (siblings
     repeat the final usage, never summed) while parallel tool_use blocks from
     non-final siblings are preserved (issue #25 bug #1).
+
+    ``file_session`` (the transcript's file stem) is given for main-session
+    transcripts only; their records also go to ``message_sources`` and their
+    uuids come back as ``source_uuids`` for the fork reconcile.
     """
     parsed = _parse_file(path, project_slug, start_byte=start_byte)
     msgs_batch: List[dict] = parsed["messages"]
@@ -431,7 +495,12 @@ def scan_file(path: Path, project_slug: str, conn, start_byte: int = 0) -> dict:
 
     if not msgs_batch:
         return {"messages": 0, "tools": 0, "end_offset": end_offset,
-                "days": set(), "sessions": set()}
+                "days": set(), "sessions": set(), "source_uuids": set()}
+
+    source_uuids: set = set()
+    if file_session and parsed["sources"]:
+        _write_sources(conn, parsed["sources"], file_session, start_byte)
+        source_uuids = {s["uuid"] for s in parsed["sources"]}
 
     msgs_batch, keepers, uuid_to_keeper = _dedupe_inflight_snapshots(msgs_batch)
     keep_uuids = {m["uuid"] for m in msgs_batch}
@@ -470,7 +539,44 @@ def scan_file(path: Path, project_slug: str, conn, start_byte: int = 0) -> dict:
     sessions = {m["session_id"] for m in msgs_batch if m["session_id"]}
 
     return {"messages": len(msgs_batch), "tools": len(tools_batch),
-            "end_offset": end_offset, "days": days, "sessions": sessions}
+            "end_offset": end_offset, "days": days, "sessions": sessions,
+            "source_uuids": source_uuids}
+
+
+def _agent_link_paths(conn) -> set:
+    """``files.path`` values to re-read for the one-time dispatch-link
+    backfill: ``<session>.jsonl`` plus ``<session>/subagents/*`` for every
+    session whose Agent/Task call has no linked ``_tool_result`` yet. A nested
+    dispatch and its result live in the dispatching subagent's transcript."""
+    sessions = {r["session_id"] for r in conn.execute(
+        "SELECT DISTINCT tc.session_id FROM tool_calls tc "
+        " WHERE tc.tool_name IN ('Agent','Task') "
+        "   AND tc.tool_use_id IS NOT NULL "
+        "   AND NOT EXISTS ("
+        "     SELECT 1 FROM tool_calls r "
+        "      WHERE r.tool_use_id = tc.tool_use_id "
+        "        AND r.tool_name = '_tool_result' "
+        "        AND r.agent_id IS NOT NULL)"
+    )}
+    return _paths_for_sessions(conn, sessions, with_subagents=True)
+
+
+def _paths_for_sessions(conn, sessions: set, with_subagents: bool) -> set:
+    if not sessions:
+        return set()
+    wanted = {f"{sid}.jsonl" for sid in sessions}
+    paths: set = set()
+    for row in conn.execute("SELECT path FROM files"):
+        # Match on path parts, not a "/"-anchored LIKE: files.path is the
+        # OS-native string, so on Windows it carries "\" separators and a
+        # "%/{sid}.jsonl" pattern would never match.
+        parts = row["path"].replace("\\", "/").split("/")
+        if parts[-1] in wanted or (
+            with_subagents and len(parts) >= 3 and parts[-2] == "subagents"
+            and parts[-3] in sessions
+        ):
+            paths.add(row["path"])
+    return paths
 
 
 def rescan_agent_targets(
@@ -485,24 +591,18 @@ def rescan_agent_targets(
       builds recognised only the legacy ``Task`` tool name, leaving rows
       without a subagent_type to join on.
     - Agent/Task calls whose ``_tool_result`` row has no ``agent_id`` yet,
-      only while the ``AGENT_LINK_BACKFILL_KEY`` setting is ``pending``
-      (set by the migration that added ``tool_calls.agent_id`` to a DB with
-      rows). The flag is cleared after a successful scan, so transcripts
-      that never carried ``toolUseResult.agentId`` (before ~June 2026) are
-      not re-read on every later run.
+      only while the ``AGENT_LINK_BACKFILL_KEY`` setting is ``pending``.
+      ``scan_dir`` runs this backfill by itself on the next scan; the
+      command only does it earlier.
 
     ``<session>.jsonl`` is reset for every selected session. For the link
-    backfill the files under ``<session>/subagents/`` are reset too: a
-    nested dispatch and its result live in the dispatching subagent's own
-    transcript.
+    backfill the files under ``<session>/subagents/`` are reset too.
 
     Resetting those files' ``bytes_read`` makes the next ``scan_dir``
     re-parse them end-to-end. Dedup is handled by ``INSERT OR REPLACE`` on
     messages + ``DELETE FROM tool_calls`` per uuid, so repeated runs are
     safe. Files no longer on disk are skipped by ``scan_dir``; their rows
     stay as they are.
-
-    One-shot utility: wire in at operator time, not on every scan.
     """
     link_backfill = get_setting(db_path, AGENT_LINK_BACKFILL_KEY) == "pending"
     with connect(db_path) as conn:
@@ -510,41 +610,16 @@ def rescan_agent_targets(
             "SELECT DISTINCT session_id FROM tool_calls "
             "WHERE tool_name='Agent' AND target IS NULL"
         )}
-        link_sessions: set = set()
+        paths = _paths_for_sessions(conn, sessions, with_subagents=False)
         if link_backfill:
-            link_sessions = {r["session_id"] for r in conn.execute(
-                "SELECT DISTINCT tc.session_id FROM tool_calls tc "
-                " WHERE tc.tool_name IN ('Agent','Task') "
-                "   AND tc.tool_use_id IS NOT NULL "
-                "   AND NOT EXISTS ("
-                "     SELECT 1 FROM tool_calls r "
-                "      WHERE r.tool_use_id = tc.tool_use_id "
-                "        AND r.tool_name = '_tool_result' "
-                "        AND r.agent_id IS NOT NULL)"
-            )}
-        paths: set[str] = set()
-        if sessions or link_sessions:
-            wanted = {f"{sid}.jsonl" for sid in sessions | link_sessions}
-            for row in conn.execute("SELECT path FROM files"):
-                # Match on path parts, not a "/"-anchored LIKE: files.path is
-                # the OS-native string, so on Windows it carries "\" separators
-                # and a "%/{sid}.jsonl" pattern would never match.
-                parts = row["path"].replace("\\", "/").split("/")
-                if parts[-1] in wanted or (
-                    len(parts) >= 3 and parts[-2] == "subagents"
-                    and parts[-3] in link_sessions
-                ):
-                    paths.add(row["path"])
-            for p in paths:
-                conn.execute("UPDATE files SET bytes_read = 0 WHERE path = ?", (p,))
-            conn.commit()
+            paths |= _agent_link_paths(conn)
+        for p in paths:
+            conn.execute("UPDATE files SET bytes_read = 0 WHERE path = ?", (p,))
+        conn.commit()
     result = {"messages": 0, "tools": 0, "files": 0}
-    if paths:
+    if paths or link_backfill:
+        # scan_dir clears the link-backfill flag once its scan succeeds.
         result = scan_dir(projects_root, db_path)
-    if link_backfill:
-        with connect(db_path) as conn:
-            conn.execute("DELETE FROM settings WHERE k = ?", (AGENT_LINK_BACKFILL_KEY,))
-            conn.commit()
     return {"files_reset": len(paths), **result}
 
 
@@ -557,6 +632,13 @@ def scan_dir(
 
     ``progress`` is called as ``progress(index, total, path, totals)`` after
     each file is processed (skipped or scanned). ``index`` is 1-based.
+
+    Two one-time backfills run here while their settings flag is
+    ``pending`` (set by a migration on a DB that already had rows): the
+    dispatch-link backfill re-reads the affected sessions and their
+    subagent files, the fork-ownership backfill re-reads every main-session
+    transcript and reconciles all forked history. A flag is cleared only
+    after the scan, reconcile and summary rebuild succeed.
     """
     root = Path(projects_root)
     totals = {"messages": 0, "tools": 0, "files": 0}
@@ -567,9 +649,12 @@ def scan_dir(
     # frequently so concurrent HTTP writes (e.g. POST /api/plan) can proceed.
     BATCH_SIZE = 20
     pending = 0
-    needs_full_summary_rebuild = not summaries_ready(db_path)
+    link_backfill = get_setting(db_path, AGENT_LINK_BACKFILL_KEY) == "pending"
+    fork_backfill = get_setting(db_path, FORK_OWNERSHIP_BACKFILL_KEY) == "pending"
+    needs_full_summary_rebuild = fork_backfill or not summaries_ready(db_path)
     summary_days = set()
     summary_sessions = set()
+    touched_uuids: set = set()
     scan_started = time.perf_counter()
     paths = list(root.rglob("*.jsonl"))
     total = len(paths)
@@ -577,6 +662,8 @@ def scan_dir(
         known_files = {
             r["path"]: r for r in conn.execute("SELECT path, mtime, bytes_read FROM files")
         }
+        # Files to read from byte 0 even when unchanged on disk.
+        force_full = _agent_link_paths(conn) if link_backfill else set()
         for i, p in enumerate(paths, start=1):
             try:
                 stat = p.stat()
@@ -585,9 +672,13 @@ def scan_dir(
                     progress(i, total, p, totals)
                 continue
             path_s = str(p)
+            # Main-session transcripts sit directly in the project folder:
+            # projects/<slug>/<session>.jsonl. Only those feed message_sources.
+            is_main = len(p.relative_to(root).parts) == 2
+            forced = path_s in force_full or (fork_backfill and is_main)
             row = known_files.get(path_s)
             offset = 0
-            if row and row["bytes_read"] == stat.st_size:
+            if row and row["bytes_read"] == stat.st_size and not forced:
                 if row["mtime"] != stat.st_mtime:
                     conn.execute(
                         "INSERT OR REPLACE INTO files (path, mtime, bytes_read, scanned_at) VALUES (?, ?, ?, ?)",
@@ -601,10 +692,12 @@ def scan_dir(
                 if progress:
                     progress(i, total, p, totals)
                 continue
-            if row and stat.st_size > row["bytes_read"]:
+            if row and stat.st_size > row["bytes_read"] and not forced:
                 offset = row["bytes_read"]
             slug = _project_slug(p, root)
-            sub = scan_file(p, slug, conn, start_byte=offset)
+            sub = scan_file(p, slug, conn, start_byte=offset,
+                            file_session=p.stem if is_main else None)
+            touched_uuids.update(sub["source_uuids"])
             # Persist the byte offset of the last fully-parsed line (not
             # st_size) so a partial line mid-flush is retried on the next
             # scan instead of being skipped over.
@@ -626,11 +719,26 @@ def scan_dir(
             if progress:
                 progress(i, total, p, totals)
         conn.commit()
+        # Each scan ends with the reconcile, so ownership never depends on the
+        # order files were read in. The backfill judges every conflict.
+        if fork_backfill or touched_uuids:
+            moved_sessions, moved_days = fork_ownership.reconcile(
+                conn, None if fork_backfill else touched_uuids,
+            )
+            summary_sessions.update(moved_sessions)
+            summary_days.update(moved_days)
+            conn.commit()
     summary_started = time.perf_counter()
     if needs_full_summary_rebuild:
         rebuild_summaries(db_path)
     elif summary_days or summary_sessions:
         rebuild_summaries(db_path, days=summary_days, sessions=summary_sessions)
+    done_flags = [k for k, on in ((AGENT_LINK_BACKFILL_KEY, link_backfill),
+                                  (FORK_OWNERSHIP_BACKFILL_KEY, fork_backfill)) if on]
+    if done_flags:
+        with connect(db_path) as conn:
+            conn.executemany("DELETE FROM settings WHERE k = ?", [(k,) for k in done_flags])
+            conn.commit()
     totals["scan_seconds"] = round(summary_started - scan_started, 3)
     totals["summary_seconds"] = round(time.perf_counter() - summary_started, 3)
     totals["summary_days"] = len(summary_days)
