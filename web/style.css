@@ -189,21 +189,12 @@ th.sort-desc::after { content: ' ▼'; width: auto; color: var(--accent); }
 .badge.sonnet  { color: var(--accent);   border-color: rgba(74,158,255,0.3); background: rgba(74,158,255,0.08); }
 .badge.haiku   { color: var(--good);     border-color: rgba(63,182,139,0.3); background: rgba(63,182,139,0.08); }
 
-/* drawer */
-#drawer .card { margin-top: 16px; border-color: var(--border-2); }
-/* session view: full prompt text, opened by clicking its row */
+/* Sessions and Prompts: full prompt text, opened under its row by a click */
 tr.turn-expandable { cursor: pointer; }
 tr.turn-expandable.open td { vertical-align: top; }
+.turn-full-wrap { cursor: text; }
 pre.turn-full {
   margin: 8px 0 2px; cursor: text;
-  font-family: var(--mono); white-space: pre-wrap; word-break: break-word;
-  background: var(--bg); padding: 12px; border-radius: 6px;
-  border: 1px solid var(--border);
-  max-height: 400px; overflow-y: auto;
-  font-size: 12px; line-height: 1.5;
-}
-
-#drawer pre {
   font-family: var(--mono); white-space: pre-wrap; word-break: break-word;
   background: var(--bg); padding: 12px; border-radius: 6px;
   border: 1px solid var(--border);

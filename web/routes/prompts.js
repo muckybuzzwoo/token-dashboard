@@ -74,9 +74,9 @@ function renderPrompts(root, rows, sort) {
         </tr></thead>
         <tbody>
           ${rows.map((r,i) => `
-            <tr data-i="${i}" style="cursor:pointer">
+            <tr data-i="${i}" class="turn-expandable" title="Click to show the full prompt">
               <td class="${sort.key === 'recent' ? 'mono' : 'num mono blur-sensitive'}">${sort.key === 'recent' ? fmt.ts(r.timestamp) : fmt.usd4(r.estimated_cost_usd)}</td>
-              <td class="blur-sensitive">${fmt.htmlSafe(fmt.short(r.prompt_text, 110))}</td>
+              <td class="blur-sensitive">${fmt.htmlSafe(fmt.short(r.prompt_text, 110))}<div class="turn-full-wrap" hidden><pre class="turn-full">${fmt.htmlSafe(r.prompt_text || '')}</pre><div class="muted" style="font-size:12px">${fmt.ts(r.timestamp)} · ~${fmt.usd4(r.estimated_cost_usd)} cache cost</div></div></td>
               <td><span class="badge ${fmt.modelClass(r.model)}">${fmt.htmlSafe(fmt.modelShort(r.model))}</span></td>
               <td class="num">${fmt.int(r.billable_tokens)}</td>
               <td class="num">${fmt.int(r.cache_read_tokens)}</td>
@@ -85,7 +85,6 @@ function renderPrompts(root, rows, sort) {
         </tbody>
       </table>
     </div>
-    <div id="drawer"></div>
   `;
 
   root.querySelectorAll('.range-tabs button').forEach(btn => {
@@ -121,26 +120,13 @@ function renderPrompts(root, rows, sort) {
     downloadBlob(`prompts-${sort.key}-${stamp}.csv`, 'text/csv', csv);
   });
 
-  root.querySelectorAll('#prompts tbody tr').forEach(tr => {
-    tr.addEventListener('click', () => {
-      const r = rows[Number(tr.dataset.i)];
-      const drawer = document.getElementById('drawer');
-      drawer.innerHTML = `
-        <div class="card">
-          <h3 style="display:flex;align-items:center">
-            <span>Prompt detail</span>
-            <span class="spacer"></span>
-            <span class="badge ${fmt.modelClass(r.model)}">${fmt.htmlSafe(fmt.modelShort(r.model))}</span>
-          </h3>
-          <pre class="blur-sensitive">${fmt.htmlSafe(r.prompt_text || '')}</pre>
-          <div class="flex" style="margin-top:12px;flex-wrap:wrap;gap:14px">
-            <span class="muted">${fmt.ts(r.timestamp)}</span>
-            <span class="muted blur-sensitive">${fmt.int(r.billable_tokens)} billable · ${fmt.int(r.cache_read_tokens)} cache rd · ~${fmt.usd4(r.estimated_cost_usd)} cache cost</span>
-            <span class="spacer"></span>
-            <a href="#/sessions/${encodeURIComponent(r.session_id)}">Open session →</a>
-          </div>
-        </div>`;
-      drawer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    });
+  // Click a row to show or hide the full prompt right under it (same as the
+  // session view). Text selection inside the open block keeps it open.
+  root.querySelector('#prompts tbody').addEventListener('click', e => {
+    const tr = e.target.closest('tr.turn-expandable');
+    if (!tr || (e.target.closest('.turn-full-wrap') && window.getSelection().toString())) return;
+    const wrap = tr.querySelector('.turn-full-wrap');
+    wrap.hidden = !wrap.hidden;
+    tr.classList.toggle('open', !wrap.hidden);
   });
 }
