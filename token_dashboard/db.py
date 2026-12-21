@@ -55,6 +55,9 @@ CREATE INDEX IF NOT EXISTS idx_messages_type_model ON messages(type, model);
 CREATE INDEX IF NOT EXISTS idx_messages_timestamp_session ON messages(timestamp, session_id);
 CREATE INDEX IF NOT EXISTS idx_messages_timestamp_project ON messages(timestamp, project_slug);
 CREATE INDEX IF NOT EXISTS idx_messages_type_timestamp_model ON messages(type, timestamp, model);
+-- expensive_prompts looks up each prompt's assistant window per session; without
+-- this the lookup walked every later assistant row across all sessions.
+CREATE INDEX IF NOT EXISTS idx_messages_session_type_ts ON messages(session_id, type, timestamp);
 
 CREATE TABLE IF NOT EXISTS tool_calls (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,

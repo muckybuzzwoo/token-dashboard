@@ -30,6 +30,18 @@ class InitDbTests(unittest.TestCase):
                 "EXPLAIN QUERY PLAN DELETE FROM tool_calls WHERE message_uuid=?", ("x",)))
         self.assertIn("idx_tools_message", plan)
 
+    def test_prompt_window_lookup_stays_inside_the_session(self):
+        # expensive_prompts runs this window lookup per prompt. Without a
+        # (session_id, type, timestamp) index SQLite walked every assistant
+        # row after the prompt across all sessions: ~80 s on 300k messages.
+        init_db(self.db_path)
+        with sqlite3.connect(self.db_path) as c:
+            plan = " ".join(r[3] for r in c.execute(
+                "EXPLAIN QUERY PLAN SELECT SUM(input_tokens) FROM messages "
+                "WHERE session_id=? AND type='assistant' AND timestamp>=? "
+                "AND timestamp<?", ("s", "a", "b")))
+        self.assertIn("idx_messages_session_type_ts", plan)
+
     def test_connect_returns_row_factory(self):
         init_db(self.db_path)
         with connect(self.db_path) as c:
