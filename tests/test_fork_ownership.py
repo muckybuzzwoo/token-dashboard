@@ -15,8 +15,8 @@ from unittest import mock
 
 from token_dashboard import fork_ownership
 from token_dashboard.db import (
-    AGENT_LINK_BACKFILL_KEY, FORK_OWNERSHIP_BACKFILL_KEY, get_setting, init_db,
-    set_setting,
+    AGENT_LINK_BACKFILL_KEY, FORK_OWNERSHIP_BACKFILL_KEY, clear_scan_data,
+    get_setting, init_db, set_setting,
 )
 from token_dashboard.scanner import scan_dir
 
@@ -171,6 +171,23 @@ class OwnershipRuleTests(_Base):
             fork_ownership.reconcile(c)
             c.commit()
         self.assert_owned_by(low)
+
+    def test_tie_never_picks_a_byte_copy_file(self):
+        # "0000-copy" sorts lowest but its records say they belong to ORIG.
+        rows = [
+            ("u1", ORIG, ORIG, None, 0), ("a1", ORIG, ORIG, None, 0),
+            ("u1", FORK, FORK, None, 0), ("a1", FORK, FORK, None, 0),
+            ("u1", "0000-copy", ORIG, None, 0), ("a1", "0000-copy", ORIG, None, 0),
+        ]
+        self.assertEqual(fork_ownership._owner(rows), min(ORIG, FORK))
+
+    def test_clear_scan_data_clears_message_sources(self):
+        _write(self.path(ORIG), _original_records())
+        scan_dir(self.root, self.db)
+        clear_scan_data(self.db)
+        with sqlite3.connect(self.db) as c:
+            n = c.execute("SELECT COUNT(*) FROM message_sources").fetchone()[0]
+        self.assertEqual(n, 0)
 
     def test_tool_calls_prompt_cwd_and_summaries_follow_the_owner(self):
         self.scan_in_order((ORIG, _original_records()), (FORK, _fork_records()))

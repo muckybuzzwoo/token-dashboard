@@ -78,7 +78,10 @@ def _owner(rows: List[tuple]) -> str:
         winners = [f for f, s in scores.items() if s == best]
         if best > 0 and len(winners) == 1:
             return winners[0]
-    return min(by_file)
+        # Only a file whose records name it may win the tie; a byte copy
+        # (records carry another session's id) never does.
+        return min(scores)
+    return min(r[2] for r in rows)
 
 
 def reconcile(conn, touched: Optional[Iterable[str]] = None) -> Tuple[Set[str], Set[str]]:

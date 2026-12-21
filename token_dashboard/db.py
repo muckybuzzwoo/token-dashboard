@@ -389,6 +389,7 @@ def clear_scan_data(db_path: Union[str, Path]) -> None:
         c.execute("DELETE FROM tool_calls")
         c.execute("DELETE FROM messages")
         c.execute("DELETE FROM files")
+        c.execute("DELETE FROM message_sources")
         c.commit()
 
 
