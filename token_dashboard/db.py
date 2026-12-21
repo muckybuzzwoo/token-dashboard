@@ -879,7 +879,12 @@ def session_turns(db_path, session_id: str) -> list:
       SELECT uuid, parent_uuid, type, timestamp, model, is_sidechain, agent_id,
              input_tokens, output_tokens, cache_read_tokens,
              cache_create_5m_tokens, cache_create_1h_tokens,
-             prompt_text, prompt_chars, tool_calls_json, project_slug, cwd
+             prompt_text, prompt_chars, tool_calls_json, project_slug, cwd,
+             -- Claude Code writes tool results as user-type records; the
+             -- session view labels those "tool result", not user input.
+             EXISTS (SELECT 1 FROM tool_calls t
+                      WHERE t.message_uuid = messages.uuid
+                        AND t.tool_name = '_tool_result') AS is_tool_result
         FROM messages
        WHERE session_id = ?
        ORDER BY timestamp ASC

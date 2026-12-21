@@ -308,6 +308,20 @@ function buildList(root, list, qs) {
 
 // ── Session detail ────────────────────────────────────────────────────────────
 
+// Readable label for a record. Claude Code stores tool results as user-type
+// records, so the raw type alone reads as if the user wrote them.
+function turnKind(t) {
+  if (t.type === 'user') {
+    if (t.prompt_text)    return { label: 'prompt', hint: 'Text sent as the user: typed by you, or a slash command / skill body Claude Code sent in your name' };
+    if (t.is_tool_result) return { label: 'tool result', hint: 'Output of a tool Claude ran; stored as a user record, not written by you' };
+    return { label: 'user (other)', hint: 'User record with neither text nor a tool result, e.g. an image only' };
+  }
+  if (t.type === 'assistant')  return { label: 'assistant', hint: 'One reply step from Claude: model, tokens and the tools it called' };
+  if (t.type === 'attachment') return { label: 'attachment', hint: 'Context Claude Code adds by itself, e.g. hook output, file contents or reminders' };
+  if (t.type === 'system')     return { label: 'system', hint: 'Status record Claude Code writes by itself' };
+  return { label: t.type || '', hint: 'Other record type written by Claude Code' };
+}
+
 async function renderSession(root, id, qs) {
   const initFilter = qs.get('filter') || 'all';
   const initCol    = parseInt(qs.get('sort') ?? '0', 10);
@@ -337,14 +351,16 @@ function buildSession(root, id, turns, initFilter, initCol, initDir) {
   const started = (turns[0] && turns[0].timestamp) || '';
   const ended   = (turns[turns.length - 1] && turns[turns.length - 1].timestamp) || '';
 
+  const withPrompt = turns.filter(t => t.prompt_text).length;
   const withTokens = turns.filter(t => (t.input_tokens || 0) + (t.output_tokens || 0) + (t.cache_read_tokens || 0) > 0).length;
   const withIn     = turns.filter(t => (t.input_tokens || 0) > 0).length;
   const withOut    = turns.filter(t => (t.output_tokens || 0) > 0).length;
   const withCache  = turns.filter(t => (t.cache_read_tokens || 0) > 0).length;
 
   const filterDefs = [
-    { key: 'all',    label: `All (${turns.length})` },
-    { key: 'tokens', label: `Has tokens (${withTokens})` },
+    { key: 'all',     label: `All (${turns.length})` },
+    { key: 'prompts', label: `Prompts (${withPrompt})` },
+    { key: 'tokens',  label: `Has tokens (${withTokens})` },
     { key: 'in',     label: `Has in (${withIn})` },
     { key: 'out',    label: `Has out (${withOut})` },
     { key: 'cache',  label: `Has cache (${withCache})` },
@@ -376,6 +392,18 @@ function buildSession(root, id, turns, initFilter, initCol, initDir) {
           </div>
         </div>
       </div>
+      <details class="glossary glossary--legend" style="margin:0 0 14px">
+        <summary><span style="font-size:12px">What do the types mean?</span><span class="muted" style="font-size:12px">— click to expand</span></summary>
+        <dl>
+          <dt>prompt</dt><dd>Text sent to Claude as the user. Mostly what you typed, but Claude Code also sends some text in your name: slash commands (<code>&lt;command-name&gt;</code>) and the body of a skill it loads ("Base directory for this skill…"). Click a prompt row to read the full text.</dd>
+          <dt>tool result</dt><dd>The output of a tool Claude ran (a file it read, a command's output). Claude Code stores these as user records, but you did not write them. The DB keeps their size, not their text.</dd>
+          <dt>assistant</dt><dd>One reply step from Claude: the model, its tokens and the tools it called. Claude's reply text is not stored in the dashboard.</dd>
+          <dt>attachment</dt><dd>Context Claude Code adds by itself, such as hook output, file contents or reminders. Its content is not stored.</dd>
+          <dt>system</dt><dd>A status record Claude Code writes by itself. Its content is not stored.</dd>
+          <dt>user (other)</dt><dd>A user record with neither text nor a tool result, for example an image only.</dd>
+          <dt><span class="badge">side</span></dt><dd>The record belongs to a subagent thread, not the main conversation.</dd>
+        </dl>
+      </details>
       <table id="session-turns-table">
         <thead><tr>
           <th>time</th><th>type</th><th>model</th>
@@ -388,14 +416,15 @@ function buildSession(root, id, turns, initFilter, initCol, initDir) {
             const summary = t.prompt_text ? fmt.short(t.prompt_text, 110)
               : tools.length ? tools.map(x => x.name).join(' · ')
               : '';
+            const kind = turnKind(t);
             const tin  = t.input_tokens       || 0;
             const tout = t.output_tokens      || 0;
             const trd  = t.cache_read_tokens  || 0;
-            return `<tr data-tin="${tin}" data-tout="${tout}" data-trd="${trd}">
+            return `<tr data-tin="${tin}" data-tout="${tout}" data-trd="${trd}" data-prompt="${t.prompt_text ? '1' : ''}"${t.prompt_text ? ' class="turn-expandable" title="Click to show the full text"' : ''}>
               <td class="mono" data-val="${t.timestamp || ''}">${fmt.time(t.timestamp)}</td>
-              <td data-val="${t.type || ''}">${t.type}${t.is_sidechain ? ' <span class="badge">side</span>' : ''}</td>
+              <td data-val="${kind.label}" title="${fmt.htmlSafe(kind.hint)}">${kind.label}${t.is_sidechain ? ' <span class="badge">side</span>' : ''}</td>
               <td data-val="${t.model || ''}">${t.model ? `<span class="badge ${fmt.modelClass(t.model)}">${fmt.htmlSafe(fmt.modelShort(t.model))}</span>` : ''}</td>
-              <td class="blur-sensitive" data-val="">${fmt.htmlSafe(summary)}</td>
+              <td class="blur-sensitive" data-val="${fmt.htmlSafe(summary)}">${fmt.htmlSafe(summary)}${t.prompt_text ? `<pre class="turn-full" hidden>${fmt.htmlSafe(t.prompt_text)}</pre>` : ''}</td>
               <td class="num" data-val="${tin}">${fmt.int(tin)}</td>
               <td class="num" data-val="${tout}">${fmt.int(tout)}</td>
               <td class="num" data-val="${trd}">${fmt.int(trd)}</td>
@@ -428,8 +457,9 @@ function buildSession(root, id, turns, initFilter, initCol, initDir) {
       const tout = Number(tr.dataset.tout || 0);
       const trd  = Number(tr.dataset.trd  || 0);
       const show =
-        filter === 'all'    ? true :
-        filter === 'tokens' ? tin + tout + trd > 0 :
+        filter === 'all'     ? true :
+        filter === 'prompts' ? tr.dataset.prompt === '1' :
+        filter === 'tokens'  ? tin + tout + trd > 0 :
         filter === 'in'     ? tin  > 0 :
         filter === 'out'    ? tout > 0 :
         filter === 'cache'  ? trd  > 0 : true;
@@ -438,6 +468,16 @@ function buildSession(root, id, turns, initFilter, initCol, initDir) {
   }
 
   applyFilter(initFilter); // restore on load
+
+  // Click a prompt row to show or hide its full text under the short version.
+  // Text selection inside the open block must not collapse it again.
+  tbody.addEventListener('click', e => {
+    const tr = e.target.closest('tr.turn-expandable');
+    if (!tr || (e.target.closest('pre.turn-full') && window.getSelection().toString())) return;
+    const full = tr.querySelector('pre.turn-full');
+    full.hidden = !full.hidden;
+    tr.classList.toggle('open', !full.hidden);
+  });
 
   root.querySelectorAll('#turn-filters button').forEach(btn => {
     btn.addEventListener('click', () => {

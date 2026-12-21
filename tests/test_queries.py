@@ -62,6 +62,21 @@ class QueryTests(unittest.TestCase):
         self.assertEqual(by_sess["s1"]["turns"], 1)
         self.assertEqual(by_sess["s2"]["turns"], 1)
 
+    def test_session_turns_flags_tool_result_records(self):
+        # The session view labels user-type records that only carry a tool
+        # result as "tool result", not as something the user typed.
+        with connect(self.db) as c:
+            c.executescript("""
+            INSERT INTO messages (uuid, parent_uuid, session_id, project_slug, type, timestamp, model,
+              input_tokens, output_tokens, prompt_text, prompt_chars)
+            VALUES ('tr1','a1','s1','projA','user','2026-04-10T00:00:02Z',NULL,0,0,NULL,NULL);
+            INSERT INTO tool_calls (message_uuid, session_id, project_slug, tool_name, target, timestamp, is_error)
+            VALUES ('tr1','s1','projA','_tool_result','tu1','2026-04-10T00:00:02Z',0);
+            """)
+            c.commit()
+        flags = {r["uuid"]: r["is_tool_result"] for r in session_turns(self.db, "s1")}
+        self.assertEqual(flags, {"u1": 0, "a1": 0, "tr1": 1})
+
     def test_turns_exclude_tool_result_user_records_summary(self):
         # Same as above but through the materialised summary tables.
         with connect(self.db) as c:
