@@ -470,10 +470,10 @@ function buildSession(root, id, turns, initFilter, initCol, initDir) {
   applyFilter(initFilter); // restore on load
 
   // Click a prompt row to show or hide its full text under the short version.
-  // Text selection inside the open block must not collapse it again.
+  // Clicks inside the open text never collapse it: they select and scroll.
   tbody.addEventListener('click', e => {
     const tr = e.target.closest('tr.turn-expandable');
-    if (!tr || (e.target.closest('pre.turn-full') && window.getSelection().toString())) return;
+    if (!tr || e.target.closest('pre.turn-full')) return;
     const full = tr.querySelector('pre.turn-full');
     full.hidden = !full.hidden;
     tr.classList.toggle('open', !full.hidden);

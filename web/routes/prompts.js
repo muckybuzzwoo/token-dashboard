@@ -121,10 +121,10 @@ function renderPrompts(root, rows, sort) {
   });
 
   // Click a row to show or hide the full prompt right under it (same as the
-  // session view). Text selection inside the open block keeps it open.
+  // session view). Clicks inside the open block never collapse it.
   root.querySelector('#prompts tbody').addEventListener('click', e => {
     const tr = e.target.closest('tr.turn-expandable');
-    if (!tr || (e.target.closest('.turn-full-wrap') && window.getSelection().toString())) return;
+    if (!tr || e.target.closest('.turn-full-wrap')) return;
     const wrap = tr.querySelector('.turn-full-wrap');
     wrap.hidden = !wrap.hidden;
     tr.classList.toggle('open', !wrap.hidden);
