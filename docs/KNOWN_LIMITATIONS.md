@@ -10,11 +10,16 @@ Cost attribution for orchestrator skills — any skill that dispatches subagents
 
 ## Dispatch tree: parallel subagents from before ~June 2026 collapse onto one thread
 
-The Subagents tab's **Dispatch tree** links each `Agent`/`Task` call to its subagent through the id Claude Code writes on the call's result (`toolUseResult.agentId`). Transcripts from before about June 2026 lack that field, so those calls fall back to a timing match: when one turn started several subagents at once, all of them show the first thread. If you upgraded from an older build, run `python3 cli.py rescan-agent-targets` once so already-scanned sessions get the exact link.
+The Subagents tab's **Dispatch tree** links each `Agent`/`Task` call to its subagent through the id Claude Code writes on the call's result (`toolUseResult.agentId`). Transcripts from before about June 2026 lack that field, so those calls fall back to a timing match: when one turn started several subagents at once, all of them show the first thread. If you upgraded from a build before v0.9.1, the next scan re-reads the affected sessions once, so they get the exact link.
 
-## Forked sessions: copied history is counted once, but under a random session
+## Forked sessions: a few old forks keep their copied history
 
-When you fork a session, Claude Code copies the conversation so far into the new session's transcript with the new session id and the same record ids. The dashboard stores each record once, so totals (Overview, daily, per-model, per-project) stay correct. Per-session views do not: the copied history belongs to whichever of the two transcripts was scanned last, so the original session can look nearly empty while its fork carries its cost, or the other way round. Rescans can flip it. On the maintainer's data this affects about 11 % of records. Claude Code writes no marker on copied records, so there is no reliable way yet to tell the original from the copy.
+When you fork a session, Claude Code copies the conversation so far into the new session's transcript, with the new session id and the same record ids. The dashboard stores each record once and gives the copied history back to the original session. It reads the `requestSessionId` that Claude Code writes on copied replies. For older forks without it, the layout decides: the original has bookkeeping lines (`api-request`, `queue-operation`) between its records, the copy is one solid block. On the maintainer's data this settles 31,972 of 31,975 copied records; the last 3 go to the lower session id, so the result never depends on scan order.
+
+What remains:
+
+- A fork whose original transcript was deleted before v0.10.0 or later ever scanned it keeps the copied history. Only the copy exists, so there is nothing to compare it with.
+- Claude Code does not document these markers. A future release can change them.
 
 ## The MCP page lists local and plugin-shipped servers, not claude.ai connectors
 
