@@ -48,6 +48,14 @@
       "cache_create_5m": 12.50,
       "cache_create_1h": 20.00
     },
+    "claude-opus-5-6": {
+      "tier": "opus",
+      "input": 4.00,
+      "output": 20.00,
+      "cache_read": 0.20,
+      "cache_create_5m": 5.00,
+      "cache_create_1h": 8.00
+    },
     "claude-opus-5-5": {
       "tier": "opus",
       "input": 4.00,
@@ -96,6 +104,46 @@
       "cache_create_5m": 6.25,
       "cache_create_1h": 10.00
     },
+    "claude-opus-4-5-20251101": {
+      "tier": "opus",
+      "input": 5.00,
+      "output": 25.00,
+      "cache_read": 0.50,
+      "cache_create_5m": 6.25,
+      "cache_create_1h": 10.00
+    },
+    "claude-opus-4-1": {
+      "tier": "opus",
+      "input": 15.00,
+      "output": 75.00,
+      "cache_read": 1.50,
+      "cache_create_5m": 18.75,
+      "cache_create_1h": 30.00
+    },
+    "claude-opus-4-1-20250805": {
+      "tier": "opus",
+      "input": 15.00,
+      "output": 75.00,
+      "cache_read": 1.50,
+      "cache_create_5m": 18.75,
+      "cache_create_1h": 30.00
+    },
+    "claude-opus-4-20250514": {
+      "tier": "opus",
+      "input": 15.00,
+      "output": 75.00,
+      "cache_read": 1.50,
+      "cache_create_5m": 18.75,
+      "cache_create_1h": 30.00
+    },
+    "claude-sonnet-5-6": {
+      "tier": "sonnet",
+      "input": 2.00,
+      "output": 10.00,
+      "cache_read": 0.10,
+      "cache_create_5m": 2.50,
+      "cache_create_1h": 4.00
+    },
     "claude-sonnet-5-5": {
       "tier": "sonnet",
       "input": 2.00,
@@ -120,6 +168,30 @@
       "cache_create_5m": 3.75,
       "cache_create_1h": 6.00
     },
+    "claude-sonnet-4-5": {
+      "tier": "sonnet",
+      "input": 3.00,
+      "output": 15.00,
+      "cache_read": 0.30,
+      "cache_create_5m": 3.75,
+      "cache_create_1h": 6.00
+    },
+    "claude-sonnet-4-5-20250929": {
+      "tier": "sonnet",
+      "input": 3.00,
+      "output": 15.00,
+      "cache_read": 0.30,
+      "cache_create_5m": 3.75,
+      "cache_create_1h": 6.00
+    },
+    "claude-sonnet-4-20250514": {
+      "tier": "sonnet",
+      "input": 3.00,
+      "output": 15.00,
+      "cache_read": 0.30,
+      "cache_create_5m": 3.75,
+      "cache_create_1h": 6.00
+    },
     "claude-haiku-5-5": {
       "tier": "haiku",
       "input": 0.10,
@@ -127,6 +199,14 @@
       "cache_read": 0.01,
       "cache_create_5m": 0.125,
       "cache_create_1h": 0.20
+    },
+    "claude-haiku-4-5-20251001": {
+      "tier": "haiku",
+      "input": 1.00,
+      "output": 5.00,
+      "cache_read": 0.10,
+      "cache_create_5m": 1.25,
+      "cache_create_1h": 2.00
     },
     "claude-haiku-4-5": {
       "tier": "haiku",
@@ -183,6 +263,10 @@
     "max-20x": {
       "monthly": 200,
       "label": "Max 20x"
+    },
+    "ultra": {
+      "monthly": 200,
+      "label": "Ultra"
     },
     "team": {
       "monthly": 25,

@@ -94,6 +94,32 @@ class CostTests(unittest.TestCase):
         self.assertAlmostEqual(c["usd"], 30.00, places=4)
         self.assertFalse(c["estimated"])
 
+    def test_known_5_6_costs(self):
+        u = self._u(input_tokens=1_000_000, output_tokens=1_000_000, cache_read_tokens=1_000_000,
+                    cache_create_5m_tokens=1_000_000, cache_create_1h_tokens=1_000_000)
+        for model, usd in (("claude-opus-5-6", 4.00 + 20.00 + 0.20 + 5.00 + 8.00),
+                           ("claude-sonnet-5-6", 2.00 + 10.00 + 0.10 + 2.50 + 4.00)):
+            c = cost_for(model, u, self.p)
+            self.assertAlmostEqual(c["usd"], usd, places=4, msg=model)
+            self.assertFalse(c["estimated"], msg=model)
+
+    def test_dated_and_retired_ids_use_their_own_rates(self):
+        # Claude Code writes pre-4.6 models with their dated id; the lookup is exact.
+        u = self._u(input_tokens=1_000_000, output_tokens=1_000_000, cache_read_tokens=1_000_000,
+                    cache_create_5m_tokens=1_000_000, cache_create_1h_tokens=1_000_000)
+        opus_4 = 15.00 + 75.00 + 1.50 + 18.75 + 30.00
+        sonnet_4 = 3.00 + 15.00 + 0.30 + 3.75 + 6.00
+        for model, usd in (("claude-opus-4-5-20251101", 5.00 + 25.00 + 0.50 + 6.25 + 10.00),
+                           ("claude-opus-4-1-20250805", opus_4),
+                           ("claude-opus-4-20250514", opus_4),
+                           ("claude-sonnet-4-5", sonnet_4),
+                           ("claude-sonnet-4-5-20250929", sonnet_4),
+                           ("claude-sonnet-4-20250514", sonnet_4),
+                           ("claude-haiku-4-5-20251001", 1.00 + 5.00 + 0.10 + 1.25 + 2.00)):
+            c = cost_for(model, u, self.p)
+            self.assertAlmostEqual(c["usd"], usd, places=4, msg=model)
+            self.assertFalse(c["estimated"], msg=model)
+
     def test_fable_5_1_cache_read_is_cheaper_than_fable_5(self):
         u = self._u(cache_read_tokens=1_000_000)
         self.assertAlmostEqual(cost_for("claude-fable-5-1", u, self.p)["usd"], 0.25, places=4)
@@ -147,6 +173,11 @@ class PlanFormatTests(unittest.TestCase):
         out = format_for_user(12.34, "pro", self.p)
         self.assertEqual(out["subscription_usd"], 20)
         self.assertIn("Pro", out["subtitle"])
+
+    def test_ultra_plan_price(self):
+        out = format_for_user(12.34, "ultra", self.p)
+        self.assertEqual(out["subscription_usd"], 200)
+        self.assertIn("Ultra", out["subtitle"])
 
 
 if __name__ == "__main__":
