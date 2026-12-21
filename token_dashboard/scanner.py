@@ -260,9 +260,12 @@ def _evict_prior_snapshots_bulk(conn, keepers: List[Tuple[str, str, str]]) -> No
         "INSERT OR REPLACE INTO _snap_keepers (session_id, message_id, keep_uuid) VALUES (?, ?, ?)",
         keepers,
     )
+    # CROSS JOIN pins _snap_keepers as the outer loop, so each keeper is a
+    # lookup in idx_messages_msgid. A plain JOIN let the planner scan the
+    # whole messages table once per scanned file.
     pairs = [(r[0], r[1]) for r in conn.execute(
-        "SELECT m.uuid, k.keep_uuid FROM messages m "
-        "JOIN _snap_keepers k "
+        "SELECT m.uuid, k.keep_uuid FROM _snap_keepers k "
+        "CROSS JOIN messages m "
         "  ON m.session_id = k.session_id AND m.message_id = k.message_id "
         "WHERE m.uuid != k.keep_uuid"
     )]
