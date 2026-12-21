@@ -421,9 +421,9 @@ function buildSession(root, id, turns, initFilter, initCol, initDir) {
             const tout = t.output_tokens      || 0;
             const trd  = t.cache_read_tokens  || 0;
             return `<tr data-tin="${tin}" data-tout="${tout}" data-trd="${trd}" data-prompt="${t.prompt_text ? '1' : ''}"${t.prompt_text ? ' class="turn-expandable" title="Click to show the full text"' : ''}>
-              <td class="mono" data-val="${t.timestamp || ''}">${fmt.time(t.timestamp)}</td>
-              <td data-val="${kind.label}" title="${fmt.htmlSafe(kind.hint)}">${kind.label}${t.is_sidechain ? ' <span class="badge">side</span>' : ''}</td>
-              <td data-val="${t.model || ''}">${t.model ? `<span class="badge ${fmt.modelClass(t.model)}">${fmt.htmlSafe(fmt.modelShort(t.model))}</span>` : ''}</td>
+              <td class="mono" data-val="${fmt.htmlSafe(t.timestamp || '')}">${fmt.time(t.timestamp)}</td>
+              <td data-val="${fmt.htmlSafe(kind.label)}" title="${fmt.htmlSafe(kind.hint)}">${fmt.htmlSafe(kind.label)}${t.is_sidechain ? ' <span class="badge">side</span>' : ''}</td>
+              <td data-val="${fmt.htmlSafe(t.model || '')}">${t.model ? `<span class="badge ${fmt.modelClass(t.model)}">${fmt.htmlSafe(fmt.modelShort(t.model))}</span>` : ''}</td>
               <td class="blur-sensitive" data-val="${fmt.htmlSafe(summary)}">${fmt.htmlSafe(summary)}${t.prompt_text ? `<pre class="turn-full" hidden>${fmt.htmlSafe(t.prompt_text)}</pre>` : ''}</td>
               <td class="num" data-val="${tin}">${fmt.int(tin)}</td>
               <td class="num" data-val="${tout}">${fmt.int(tout)}</td>
