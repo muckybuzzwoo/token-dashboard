@@ -48,6 +48,16 @@ class CliTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("all time", r.stdout)
 
+    def test_scan_announces_one_time_backfill_once(self):
+        from token_dashboard.db import FORK_OWNERSHIP_BACKFILL_KEY, set_setting
+        self._run("scan", "--projects-dir", self.proj)
+        set_setting(self.db, FORK_OWNERSHIP_BACKFILL_KEY, "pending")
+        r1 = self._run("scan", "--projects-dir", self.proj)
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertIn("One-time update", r1.stderr)
+        r2 = self._run("scan", "--projects-dir", self.proj)
+        self.assertNotIn("One-time update", r2.stderr)
+
     def test_tips_runs_without_data(self):
         r = self._run("tips")
         self.assertEqual(r.returncode, 0, r.stderr)

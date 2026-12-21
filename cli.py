@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Optional
 
 from token_dashboard.db import (
+    AGENT_LINK_BACKFILL_KEY,
+    FORK_OWNERSHIP_BACKFILL_KEY,
     default_claude_dir,
     default_db_path,
     get_setting,
@@ -71,6 +73,18 @@ def _progress_printer():
     return cb
 
 
+def _announce_backfill(db: str) -> None:
+    """Say why this scan is slower when a one-time backfill is pending.
+    scan_dir clears the flags afterwards, so later starts stay quiet."""
+    if any(get_setting(db, k) == "pending"
+           for k in (FORK_OWNERSHIP_BACKFILL_KEY, AGENT_LINK_BACKFILL_KEY)):
+        sys.stderr.write(
+            "Token Dashboard: One-time update: re-reading your transcripts once "
+            "after the upgrade. This can take a minute; later starts are fast again.\n"
+        )
+        sys.stderr.flush()
+
+
 def _today_range():
     now = datetime.now(timezone.utc)
     start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc).isoformat()
@@ -81,6 +95,7 @@ def _today_range():
 def cmd_scan(args):
     db = _db_path(args)
     init_db(db)
+    _announce_backfill(db)
     n = scan_dir(_projects(args, db), db, progress=_progress_printer())
     print(f"Token Dashboard: scanned {n['files']} files, {n['messages']} messages, {n['tools']} tool calls")
 
@@ -141,6 +156,7 @@ def cmd_dashboard(args):
     db = _db_path(args)
     init_db(db)
     if not args.no_scan:
+        _announce_backfill(db)
         scan_dir(_projects(args, db), db, progress=_progress_printer())
     from token_dashboard.server import run
 
